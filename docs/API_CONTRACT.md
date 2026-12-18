@@ -634,6 +634,23 @@ return 409. Denial is 409, malformed identity is 422, and unavailable Insight
 writes are 503. Unknown provider cost must remain encumbered at its full
 reservation maximum. No recurring allowance is configured by this API change.
 
+### Definite refusal of S2K interest triage
+
+`POST /insight-triage/interest` separates a refusal from an unresolved call. When
+every bridge route refused before any completion returned (a credential the
+provider rejected, or one the route never had: `authentication_failed`,
+`credentials_unavailable`, or a missing or invalid route/profile configuration),
+no model work was done. The Engine settles the reservation as `finalized` with
+`actual_micros` 0, closes the operation as `triage_state: failed`, and returns
+503 with `{"detail": {"code": "inference_rejected", "kind": "<bridge kind>"}}`.
+Repeating the same operation returns the same 503 without another provider call.
+
+Anything else stays an unresolved outcome, as before: a timeout, capacity or
+connection error on any attempt, a malformed completion, or a refusal after a
+completion has already returned (for example during a JSON repair call). Those
+keep the operation `running` with the reservation `unknown`, and only the
+reconciliation below can close them.
+
 ### `POST /insight-operations/{operation_id}/reconcile-unknown`
 
 This operator-only endpoint records `running → terminal_unknown` when an S2K

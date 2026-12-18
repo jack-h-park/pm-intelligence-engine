@@ -955,6 +955,61 @@ def test_interest_triage_transport_failure_keeps_unknown_reservation_and_prevent
     assert engine.insight_store.operational_summary()["cost_micros"] == first_summary["cost_micros"]
 
 
+def test_interest_triage_definite_rejection_is_terminal_typed_and_costs_nothing(
+    client, auth_headers, monkeypatch, tmp_path
+):
+    """A provider refusal before any completion must not look like an uncertain call.
+
+    The caller can then record a definite failure instead of holding every later
+    intake behind it, and the refused operation is never sent to a model again.
+    """
+    from app.llm.s2k_bridge import S2KBridgeError
+    from config import settings
+
+    _write_interest_triage_context(tmp_path)
+    monkeypatch.setattr(settings, "INTELLIGENCE_SENSING_ALLOWANCE_MICROS", 10)
+    monkeypatch.setattr(settings, "INTELLIGENCE_RATE_REVISION", "fixture-rates")
+    engine = app.dependency_overrides[get_engine]()
+
+    class RefusingLLM:
+        calls = 0
+
+        async def complete(self, messages, **_kwargs):
+            self.calls += 1
+            raise S2KBridgeError(
+                "authentication_failed",
+                attempts=[{
+                    "provider": "openai-codex", "outcome": "failed",
+                    "error_type": "authentication_failed", "retryable": False,
+                    "cause": {"exception": "AuthenticationError", "status": 401},
+                }],
+            )
+
+    provider = RefusingLLM()
+    monkeypatch.setattr(insights_api, "build_s2k_llm_provider", lambda _operation_id: provider)
+    payload = _interest_triage_payload("learning-loop", "refused-before-completion")
+
+    response = client.post("/insight-triage/interest", json=payload, headers=auth_headers)
+    repeated = client.post("/insight-triage/interest", json=payload, headers=auth_headers)
+    status_response = client.get(
+        f"/insight-operations/{payload['operation_id']}", headers=auth_headers
+    )
+
+    expected = {"code": "inference_rejected", "kind": "authentication_failed"}
+    assert response.status_code == 503
+    assert response.json()["detail"] == expected
+    assert repeated.status_code == 503
+    assert repeated.json()["detail"] == expected
+    assert provider.calls == 1
+    assert status_response.json()["triage_state"] == "failed"
+    assert status_response.json()["has_triage_result"] is False
+    assert status_response.json()["reservation"]["state"] == "finalized"
+    assert status_response.json()["reservation"]["actual_micros"] == 0
+    assert engine.insight_store.operational_summary()["cost_micros"] == {
+        "reserved": 0, "finalized": 0, "unknown": 0,
+    }
+
+
 def test_interest_triage_rejects_unknown_id_before_model(
     client, auth_headers, monkeypatch, tmp_path
 ):

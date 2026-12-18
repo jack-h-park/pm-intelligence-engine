@@ -258,3 +258,97 @@ async def test_monthly_bulletins_need_notable_original_evidence(title, quote, co
         llm=FixtureLLM(payload),
     )
     assert result.disposition == expected
+
+
+def _bridge_rejection(*attempts):
+    from app.llm.s2k_bridge import S2KBridgeError
+
+    kind = attempts[-1]["error_type"] if attempts else "credentials_unavailable"
+    return S2KBridgeError(kind, attempts=list(attempts))
+
+
+_AUTH_401 = {
+    "provider": "openai-codex", "outcome": "failed", "error_type": "authentication_failed",
+    "retryable": False, "cause": {"exception": "AuthenticationError", "status": 401},
+}
+
+
+class RejectingLLM:
+    """Raise a sanitized bridge failure, optionally after some completions returned."""
+
+    def __init__(self, error, responses=()):
+        self.error = error
+        self.responses = list(responses)
+        self.calls = 0
+
+    async def complete(self, messages, **kwargs):
+        self.calls += 1
+        if self.responses:
+            return self.responses.pop(0)
+        raise self.error
+
+
+@pytest.mark.asyncio
+async def test_a_rejection_before_any_completion_is_definite_and_costs_nothing(store_factory):
+    from app.services.insight_triage import TriageInferenceRejected
+
+    store = store_factory()
+    budget = BudgetService(store, BudgetPolicy({"sensing": 10}, "fixture-rates"))
+    with pytest.raises(TriageInferenceRejected) as raised:
+        await triage_with_reservation(
+            question="Question", title="Title", content="Evidence", budget=budget,
+            reservation_payload=_reservation("rejected"),
+            llm=RejectingLLM(_bridge_rejection(_AUTH_401)),
+        )
+
+    assert raised.value.kind == "authentication_failed"
+    assert store.operational_summary()["cost_micros"] == {
+        "reserved": 0, "finalized": 0, "unknown": 0,
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_rejection_after_a_completion_returned_stays_unknown(store_factory):
+    from app.llm.s2k_bridge import S2KBridgeError
+
+    store = store_factory()
+    budget = BudgetService(store, BudgetPolicy({"sensing": 10}, "fixture-rates"))
+    with pytest.raises(S2KBridgeError):
+        await triage_with_reservation(
+            question="Question", title="Title", content="Evidence", budget=budget,
+            reservation_payload=_reservation("repair-rejected"),
+            # The first answer is not JSON, so a repair call follows and is rejected.
+            llm=RejectingLLM(_bridge_rejection(_AUTH_401), responses=["not json"]),
+        )
+
+    assert store.operational_summary()["cost_micros"]["unknown"] == 10
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "attempts",
+    [
+        (
+            {"provider": "openai-codex", "outcome": "failed", "error_type": "provider_timeout",
+             "retryable": True},
+            {**_AUTH_401, "provider": "anthropic"},
+        ),
+        ({**_AUTH_401, "error_type": "provider_request_failed"},),
+    ],
+    ids=["timeout-before-401", "ambiguous-kind"],
+)
+async def test_a_rejection_that_may_have_reached_a_provider_stays_unknown(
+    store_factory, attempts
+):
+    from app.llm.s2k_bridge import S2KBridgeError
+
+    store = store_factory()
+    budget = BudgetService(store, BudgetPolicy({"sensing": 10}, "fixture-rates"))
+    with pytest.raises(S2KBridgeError):
+        await triage_with_reservation(
+            question="Question", title="Title", content="Evidence", budget=budget,
+            reservation_payload=_reservation("maybe-billed"),
+            llm=RejectingLLM(_bridge_rejection(*attempts)),
+        )
+
+    assert store.operational_summary()["cost_micros"]["unknown"] == 10

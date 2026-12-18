@@ -23,6 +23,55 @@ class TriageBudgetDenied(ValueError):
     pass
 
 
+class TriageInferenceRejected(RuntimeError):
+    """Every route refused the call before any completion, so nothing was billed."""
+
+    def __init__(self, kind: str):
+        self.kind = kind
+        super().__init__(kind)
+
+
+# Bridge failures that are decided before a provider does any model work: a
+# credential the provider refused, or one the route never had. Anything else
+# (timeouts, capacity, malformed output) may have produced a billed completion.
+_REFUSED_BEFORE_COMPLETION = frozenset({
+    "authentication_failed",
+    "credentials_unavailable",
+    "invalid_route_configuration",
+    "profile_config_invalid",
+    "profile_config_missing",
+    "profile_identity_invalid",
+    "profile_identity_missing",
+})
+
+
+class _CompletionCounter:
+    """Count completions that came back, so a later refusal is not mistaken for none."""
+
+    def __init__(self, llm: LLMProvider) -> None:
+        self._llm = llm
+        self.returned = 0
+
+    async def complete(self, *args: Any, **kwargs: Any) -> str:
+        response = await self._llm.complete(*args, **kwargs)
+        self.returned += 1
+        return response
+
+
+def _refused_before_completion(exc: BaseException) -> str | None:
+    from app.llm.s2k_bridge import S2KBridgeError
+
+    if not isinstance(exc, S2KBridgeError) or exc.kind not in _REFUSED_BEFORE_COMPLETION:
+        return None
+    for attempt in exc.attempts:
+        if (
+            attempt.get("outcome") not in {"failed", "unavailable"}
+            or attempt.get("error_type") not in _REFUSED_BEFORE_COMPLETION
+        ):
+            return None
+    return exc.kind
+
+
 def _schema_instruction() -> str:
     """State the exact object TriageDecision validates, derived from the model itself.
 
@@ -181,20 +230,30 @@ async def triage_with_reservation(
     actual_micros: int | str = "unknown",
     constraints: list[str] | None = None,
 ) -> TriageDecision:
-    """Reserve before any model call; ambiguity remains encumbered for reconciliation."""
+    """Reserve before any model call; ambiguity remains encumbered for reconciliation.
+
+    Only a refusal from every route before any completion returned is settled at
+    zero cost and raised as ``TriageInferenceRejected``; every other failure keeps
+    the reservation unknown.
+    """
     reservation = budget.reserve(reservation_payload)
     if not reservation.granted or reservation.reservation is None:
         raise TriageBudgetDenied("budget_denied")
+    counted = _CompletionCounter(llm)
     try:
         decision = await triage_source(
             question=question,
             title=title,
             content=content,
-            llm=llm,
+            llm=counted,
             constraints=constraints,
         )
-    except Exception:
-        budget.finalize(reservation.reservation.reservation_id, "unknown")
-        raise
+    except Exception as exc:
+        refused = _refused_before_completion(exc) if counted.returned == 0 else None
+        if refused is None:
+            budget.finalize(reservation.reservation.reservation_id, "unknown")
+            raise
+        budget.finalize(reservation.reservation.reservation_id, 0)
+        raise TriageInferenceRejected(refused) from exc
     budget.finalize(reservation.reservation.reservation_id, actual_micros)
     return decision
