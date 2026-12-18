@@ -69,7 +69,12 @@ from app.services.insight_search import (
     search_with_expansion,
 )
 from app.services.insight_sync import InsightListCursor, decode_cursor, encode_cursor
-from app.services.insight_triage import TriageBudgetDenied, TriageDecision, triage_with_reservation
+from app.services.insight_triage import (
+    TriageBudgetDenied,
+    TriageDecision,
+    TriageInferenceRejected,
+    triage_with_reservation,
+)
 from app.services.product_connections import ProductConnectionAssessment, ProductConnectionService
 from app.storage.insight_store import (
     IdempotencyConflict,
@@ -1677,6 +1682,17 @@ async def novelty_lookup(
     )
 
 
+def _inference_rejected(kind: object) -> HTTPException:
+    """A definite refusal: no completion ran and the operation will not be retried."""
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail={
+            "code": "inference_rejected",
+            "kind": kind if isinstance(kind, str) else "unknown",
+        },
+    )
+
+
 async def _semantic_triage(
     body: SemanticTriageRequest | InterestTriageRequest,
     engine: PMEngine,
@@ -1690,6 +1706,8 @@ async def _semantic_triage(
     claim_state, cached = store.claim_triage(body.operation_id)
     if claim_state == "complete" and cached is not None:
         return TriageDecision.model_validate(cached)
+    if claim_state == "failed":
+        raise _inference_rejected((cached or {}).get("rejected_kind"))
     if claim_state != "claimed":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="triage_in_progress")
     if llm_factory is not None:
@@ -1726,6 +1744,9 @@ async def _semantic_triage(
     except TriageBudgetDenied as exc:
         store.abandon_triage_claim(body.operation_id)
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="budget_denied") from exc
+    except TriageInferenceRejected as exc:
+        store.fail_triage(body.operation_id, exc.kind)
+        raise _inference_rejected(exc.kind) from exc
     try:
         store.complete_triage(body.operation_id, decision.model_dump(mode="json"))
     except TriageOperationNotRunning as exc:

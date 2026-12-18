@@ -876,6 +876,22 @@ class InsightStore:
                     f"triage operation {operation_id} is no longer running"
                 )
 
+    def fail_triage(self, operation_id: str, kind: str) -> None:
+        """Close a claim whose every route refused before completing; never retried."""
+        with self._Session.begin() as session:
+            result = _dml_result(session.execute(
+                update(IntelligenceTriageRow)
+                .where(
+                    IntelligenceTriageRow.operation_id == operation_id,
+                    IntelligenceTriageRow.state == "running",
+                )
+                .values(state="failed", payload_json=json.dumps({"rejected_kind": kind}))
+            ))
+            if result.rowcount != 1:
+                raise TriageOperationNotRunning(
+                    f"triage operation {operation_id} is no longer running"
+                )
+
     def abandon_triage_claim(self, operation_id: str) -> None:
         """Release a pre-call denial; ambiguous model calls intentionally stay claimed."""
         with self._Session.begin() as session:
