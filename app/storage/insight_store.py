@@ -1426,7 +1426,7 @@ class InsightStore:
             )
             new_payload: dict[str, Any]
             if existing:
-                new_payload = json.loads(existing.payload_json)
+                new_payload = cast(dict[str, Any], json.loads(existing.payload_json))
                 # A transport may be confirmed only after the queue record was
                 # committed.  Preserve that one-way acknowledgement, while an
                 # ambiguous result remains a deliberate operator hold rather
