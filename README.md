@@ -9,7 +9,9 @@ are included in this repository.
 
 `SENSE → DECIDE → LEARN`
 
-- **SENSE** normalizes an incoming signal.
+- **SENSE** normalizes an incoming signal. In `insights` mode, it records
+  outside material as Insights instead, and a run starts when a person
+  confirms a product and a question.
 - **DECIDE** runs seven typed stages, including four independent evaluations
   and explicit human approval gates.
 - **LEARN** persists the run and exports structured artifacts for downstream
