@@ -13,7 +13,7 @@ def _is_retryable(exc: Exception) -> bool:
 
 
 class ClaudeProvider:
-    def __init__(self, api_key: str, default_model: str = "claude-sonnet-5-5") -> None:
+    def __init__(self, api_key: str, default_model: str = "claude-sonnet-5-6") -> None:
         try:
             from anthropic import AsyncAnthropic
         except ImportError as e:
@@ -39,8 +39,12 @@ class ClaudeProvider:
         }
         if system_parts:
             kwargs["system"] = "\n\n".join(system_parts)
+        # Haiku 5.5 thinks by default, and Haiku 4.5 did not. Callers size
+        # max_tokens for the answer alone (as low as 1024), so keep it off.
+        if kwargs["model"].startswith("claude-haiku-5"):
+            kwargs["thinking"] = {"type": "disabled"}
         # `temperature` is not forwarded: the configured default model
-        # (claude-sonnet-5 and claude-sonnet-5-5) reject it outright — "`temperature` is deprecated
+        # (claude-sonnet-5 and later Sonnets) reject it outright — "`temperature` is deprecated
         # for this model" — so passing the caller's value here would 400 every
         # call. Pin ANTHROPIC_MODEL to a temperature-accepting snapshot (Sonnet
         # or Opus 4.6) before relying on `temperature` again.
