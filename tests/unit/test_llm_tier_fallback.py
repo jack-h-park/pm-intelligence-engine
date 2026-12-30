@@ -37,10 +37,10 @@ def _rate_limit_error():
 @pytest.mark.parametrize(
     "primary_model,fallback_model",
     [
-        ("gpt-6.1-sol", "claude-sonnet-5-5"),
-        ("gpt-6.2-sol", "claude-sonnet-5-5"),
-        ("gpt-6-sol", "claude-sonnet-5-5"),
-        ("gpt-6-luna", "claude-haiku-4-5-20251001"),
+        ("gpt-6.1-sol", "claude-sonnet-5-6"),
+        ("gpt-6.2-sol", "claude-sonnet-5-6"),
+        ("gpt-6-sol", "claude-sonnet-5-6"),
+        ("gpt-6-luna", "claude-haiku-5-5"),
     ],
 )
 @pytest.mark.asyncio
@@ -99,7 +99,7 @@ def test_engine_defaults_select_sol_with_sonnet_fallback(monkeypatch):
     assert settings.OPENAI_MODEL == "gpt-6.2-sol"
     assert provider._default_model == "gpt-6.2-sol"
     assert provider._primary._default_model == "gpt-6.2-sol"
-    assert provider._fallback._default_model == "claude-sonnet-5-5"
+    assert provider._fallback._default_model == "claude-sonnet-5-6"
 
 
 def _settings(monkeypatch, **overrides):
